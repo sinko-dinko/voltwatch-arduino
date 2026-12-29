@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoltWatch · Arduino-Labor</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--bg:#0d1923;--card:#142736;--text:#eef7ff;--dim:#b5c9d7;--mint:#72ecc7;--orange:#ffc58c}
+body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.5 system-ui,sans-serif}
+main{width:min(960px,100%);margin:auto;padding:clamp(20px,5vw,55px)}header{border-left:4px solid var(--mint);padding-left:17px;margin-bottom:24px}
+.eyebrow{color:var(--mint);text-transform:uppercase;letter-spacing:.13em;font-weight:700;font-size:.8rem}h1{font-size:clamp(2rem,7vw,3.8rem);line-height:1.04;margin:.18em 0} h2{margin:.15rem 0 .45rem;font-size:1.25rem}
+p{margin:.4em 0 .9em;color:var(--dim)}.card{padding:18px;border:1px solid #335062;border-radius:12px;background:var(--card);margin-top:14px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;margin:.7rem 0}.controls button{border:1px solid #537184;background:#1f3546;color:var(--text);border-radius:8px;padding:.65rem .8rem;font:inherit;cursor:pointer}
+.controls .primary{background:var(--mint);color:#082722;border-color:transparent;font-weight:700}button:focus-visible,input:focus-visible{outline:2px solid var(--orange);outline-offset:3px}
+input[type=range]{width:100%;accent-color:var(--mint)}label{display:flex;justify-content:space-between;font-weight:700}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin:12px 0}.metric small{display:block;color:var(--dim)}.metric b{font-size:1.45rem;font-variant-numeric:tabular-nums}
+#alarm{color:var(--mint)}#alarm.low{color:var(--orange)} svg{display:block;width:100%;height:auto}.hint{font-size:.9rem}.mono{font-family:ui-monospace,monospace}
+</style>
+<main>
+<header><div class="eyebrow">Arduino UNO R3 · Simulation</div><h1>VoltWatch</h1><p>Spannung messen, Messrauschen glätten und Unterspannung erkennen.</p></header>
+<section class="card"><h2>Signal einstellen</h2>
+<label for="knob">Simulierter Eingang A0 <output id="setpoint" for="knob">3,00 V</output></label>
+<input id="knob" type="range" min="0" max="5000" step="10" value="3000">
+<div class="controls"><button id="demo" class="primary">Testsequenz abspielen</button><button id="dip">Kurzer Einbruch</button><button id="reset">Zurücksetzen</button><button id="export">CSV speichern</button></div>
+<p class="hint" id="step">Experiment: von 3,00 auf 1,70 V drehen, dann auf 2,10 und 2,60 V.</p>
+<div class="metrics"><div class="metric"><small>Rohwert</small><b id="raw">—</b></div><div class="metric"><small>5er-Mittelwert</small><b id="mean">—</b></div><div class="metric"><small>Warn-LED</small><b id="alarm" role="status">—</b></div></div>
+</section>
+<section class="card"><h2>Messverlauf</h2><p class="hint">Grau: Rohsignal · Grün: Mittelwert · Orange: Schaltschwellen bei 2,00 und 2,20 V.</p>
+<svg id="plot" viewBox="0 0 640 220" role="img" aria-label="Messverlauf der letzten 120 Messwerte mit zwei Schaltschwellen"></svg>
+</section>
+<section class="card"><h2>Warum zwei Schwellen?</h2><p>Die LED geht bei einem geglätteten Wert von höchstens 2,00 V an. Sie geht erst ab 2,20 V aus. So flackert sie nicht, wenn das Signal nahe an einer einzelnen Schwelle schwankt.</p><p class="hint">Dieses Modell simuliert einen Eingang von 0 bis 5 V. Die echte Schaltung ist nur für ein Potentiometer an der Versorgung des UNO R3 gedacht, nicht für externe Spannungsquellen.</p></section>
+</main>
+<script id="model">
+const SEQUENCE=[614,614,614,614,614,0,614,614,614,614,614,348,348,348,348,348,430,430,430,430,430,532,532,532,532,532];
+const toMv = adc => Math.floor((Math.min(1023,adc)*5000+511)/1023);
+function model() {
+  let data=[], alarm=false;
+  return adc => {
+    const raw=toMv(adc);
+    data.push(raw); if(data.length>5)data.shift();
+    const mean=Math.floor((data.reduce((a,b)=>a+b,0)+Math.floor(data.length/2))/data.length);
+    if(mean<=2000)alarm=true; else if(mean>=2200)alarm=false;
+    return {adc,raw,mean,alarm:Number(alarm)};
+  };
+}
+</script>
+<script id="ui">
+const $=id=>document.getElementById(id);
+const fmt=mv=>(mv/1000).toFixed(2).replace('.',',')+' V';
+const adc=v=>Math.round(Number(v)*1023/5000);
+let calc=model(), rows=[], count=0, queue=[], impulse=0;
+function reset(){
+  calc=model();rows=[];count=0;queue=[];impulse=0;
+  $('knob').value=3000;$('setpoint').textContent=fmt(3000);
+  $('step').textContent='Experiment: von 3,00 auf 1,70 V drehen, dann auf 2,10 und 2,60 V.';
+}
+function drawPlot(){
+  const X=i=>36+i*598/119,Y=v=>194-v*177/5000;
+  const s=rows.slice(-120);
+  const pts=key=>s.map((r,i)=>X(i).toFixed(1)+','+Y(r[key]).toFixed(1)).join(' ');
+  const line=(y,c,d)=>'<line x1="36" x2="634" y1="'+y+'" y2="'+y+'" stroke="'+c+'" stroke-dasharray="'+d+'"/>';
+  $('plot').innerHTML=[0,1000,2000,3000,4000,5000].map(v=>line(Y(v),'#345063','0')+'<text x="0" y="'+(Y(v)+4)+'" fill="#b5c9d7" font-size="12">'+v/1000+' V</text>').join('')+
+  [2000,2200].map(v=>line(Y(v),'#ffc58c','5 4')).join('')+
+  '<polyline fill="none" stroke="#a1b3c2" stroke-width="1.5" points="'+pts('raw')+'"/><polyline fill="none" stroke="#72ecc7" stroke-width="2.6" points="'+pts('mean')+'"/>';
+}
+function tick(){
+  const r={ms:count++*100,...calc(queue.length?queue.shift():impulse?(impulse--,0):adc($('knob').value))};
+  rows.push(r);if(rows.length>36000)rows.shift();
+  $('raw').textContent=fmt(r.raw);$('mean').textContent=fmt(r.mean);
+  const badge=$('alarm'),label=r.alarm?'AN':'AUS';
+  if(badge.textContent!==label)badge.textContent=label;
+  badge.classList.toggle('low',Boolean(r.alarm));drawPlot();
+}
+$('knob').addEventListener('input',()=>{queue=[];$('setpoint').textContent=fmt($('knob').value);});
+$('demo').addEventListener('click',()=>{reset();queue=[...SEQUENCE];$('knob').value=2600;$('setpoint').textContent=fmt(2600);$('step').textContent='Demo: Normal → kurzer Einbruch → Unterspannung → Hysterese → Erholung.';});
+$('dip').addEventListener('click',()=>{queue=[];impulse=1;});
+$('reset').addEventListener('click',()=>{reset();tick();});
+$('export').addEventListener('click',()=>{
+  const text='time_ms,adc,raw_mv,mean_mv,alarm\n'+rows.map(r=>[r.ms,r.adc,r.raw,r.mean,r.alarm].join(',')).join('\n')+'\n';
+  const u=URL.createObjectURL(new Blob([text],{type:'text/csv'}));
+  const link=document.createElement('a');link.href=u;link.download='voltwatch-simulation.csv';
+  link.click();setTimeout(()=>URL.revokeObjectURL(u),1000);
+});
+reset();tick();setInterval(tick,100);
+</script>
+</html>
